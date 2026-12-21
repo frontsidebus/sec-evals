@@ -754,7 +754,8 @@ def test_run_json_records_prompts_items_harness_and_unknown_serving(gw, env):
     assert run["scorer_version"]["value"] and run["scorer_version"]["source"]
     f = run["serving"]["fields"]
     # not probed, no static file: from the repo template, or explicitly unknown with a reason
-    assert f["quant"] == {"value": "UD-Q4_K_XL", "source": "llama-swap template (the live config may differ) "
+    # coder's file in the C4 fixture and the deck template: Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf
+    assert f["quant"] == {"value": "Q4_K", "source": "llama-swap template (the live config may differ) "
                                                            "(parsed from the file name)"}
     assert f["chat_template_sha256"]["value"] is None and "not probed" in f["chat_template_sha256"]["reason"]
     assert f["llama_cpp_build"] == {"value": "b0-test", "source": "response system_fingerprint"}
