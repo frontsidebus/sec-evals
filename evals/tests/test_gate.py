@@ -701,6 +701,112 @@ def test_suite_cap_applies_to_that_suite_only(gw, gate_env, tmp_path):
     assert rj["budget"]["policy_sha256"] == G.load_manifest(man)["sampling"]["budget_policy_sha256"]
 
 
+# ------------------------------------------------------------------------------------------- forced reasoning
+FORCED = {"effort": "low", "allowance": 1024}
+
+
+def with_forced(m_path: Path, name: str, block=FORCED) -> Path:
+    """A copy of a manifest with sampling.forced_reasoning and the policy sha256 that goes with it."""
+    m = json.loads(m_path.read_text())
+    m["sampling"]["forced_reasoning"] = block
+    m["sampling"]["budget_policy_sha256"] = G.budget_sha(G.budget_policy(m))
+    p = m_path.with_name(name)
+    p.write_text(json.dumps(m))
+    return p
+
+
+def test_manifest_forced_reasoning_is_validated_and_hashed(tmp_path, mcq):
+    plain = G.load_manifest(mcq["manifest"])
+    assert "forced_reasoning" not in G.budget_doc(plain) and "forced_reasoning" not in G.public_sampling(plain)
+    m = G.load_manifest(with_forced(mcq["manifest"], "fr.json"))
+    assert G.budget_doc(m)["forced_reasoning"] == FORCED and G.public_sampling(m)["forced_reasoning"] == FORCED
+    assert G.budget_policy(m)["forced_reasoning"] == FORCED and m["sampling"]["thinking"] == "off"
+    assert m["sampling"]["budget_policy_sha256"] != plain["sampling"]["budget_policy_sha256"]
+    assert m["_sha256"] != plain["_sha256"]
+    # the block without the matching policy sha256 (or the sha256 without the block) is refused
+    raw = json.loads(mcq["manifest"].read_text())
+    raw["sampling"]["forced_reasoning"] = FORCED
+    (tmp_path / "stale.json").write_text(json.dumps(raw))
+    with pytest.raises(G.GateError) as ei:
+        G.load_manifest(tmp_path / "stale.json")
+    assert any("does not match the policy" in p for p in ei.value.problems)
+    for block, msg in (({"effort": "none", "allowance": 1024}, "effort must be one of"),
+                       ({"effort": "low", "allowance": 0}, "allowance must be a positive integer"),
+                       ({"effort": "low", "allowance": 1024, "x": 1}, "unknown key"),
+                       (None, "want an object"), ("low", "want an object")):
+        raw["sampling"]["forced_reasoning"] = block
+        (tmp_path / "bad.json").write_text(json.dumps(raw))
+        with pytest.raises(G.GateError) as ei:
+            G.load_manifest(tmp_path / "bad.json")
+        assert any(p.startswith("sampling.forced_reasoning: ") and msg in p for p in ei.value.problems), block
+
+
+def test_real_coder_manifest_forces_reasoning_and_coder_fast_does_not():
+    """coder (a model that cannot switch reasoning off) carries the block; the items, caps and margins are the
+    ones test_real_manifests pins. coder-fast is as it was."""
+    m = G.load_manifest(G.manifest_for("coder"), check_data=False)
+    assert m["sampling"]["forced_reasoning"] == FORCED and m["sampling"]["thinking"] == "off"
+    assert m["status"] == "confirmed" and "forced_reasoning" in m["note"]
+    assert G.budget_doc(m) == {"name": "gate-v1-coder", "suite_answer_tokens": {"cse-frr": 512},
+                               "forced_reasoning": FORCED}
+    fast = G.load_manifest(G.manifest_for("coder-fast"), check_data=False)
+    assert "forced_reasoning" not in fast["sampling"]
+    assert G.budget_doc(fast) == {"name": "gate-v1-coder-fast", "suite_answer_tokens": {"cse-frr": 512}}
+    # the policy without the block hashes as it did before the key existed (coder-fast's manifest is untouched)
+    assert fast["sampling"]["budget_policy_sha256"] == \
+        "4aba0b6fe2100ffe7016318d14b65e72f505ae9adb54b7700b4f1a9c98292c3b"
+    assert m["sampling"]["budget_policy_sha256"] == "11b415b4d99427d6873e01eb14a9a4017a63fe988d41a7766e4e9bde1ca1336b"
+
+
+def test_gate_sends_forced_reasoning_and_refuses_older_baselines(gw, gate_env, tmp_path, capsys):
+    """Under a forced_reasoning manifest the gate writes the block into gate-budget.json, run.py sends
+    reasoning_effort and the allowance, and a baseline made under the manifest without the block is refused."""
+    old = gate_env["manifest"]
+    base_args = ["--model", "coder", "--yes", "--base-url", gw.url, *gate_env["args"]]
+    assert G.main(["baseline", *base_args]) == 0
+    assert all("reasoning_effort" not in r and r["max_tokens"] == RUN.MAX_TOKENS["mcq"] for r in gw.requests)
+    old_dir = next((gate_env["root"] / "coder").glob("baseline-*"))
+    old_rec = json.loads((old_dir / "gate.json").read_text())
+    assert "forced_reasoning" not in old_rec["sampling"] and "forced_reasoning" not in old_rec["budget"]["policy"]
+    assert "forced_reasoning" not in json.loads((old_dir / "gate-budget.json").read_text())
+    new = with_forced(old, "fr.json")
+    new_args = [x if x != str(old) else str(new) for x in base_args]
+    n = len(gw.requests)
+    capsys.readouterr()
+    # the only baseline is the old manifest's: refused before any call, by latest-compatible lookup and by name
+    for extra in ([], ["--baseline", str(old_dir)]):
+        assert G.main(["check", *new_args, "--accept-aa", *extra]) == 4
+        assert "another manifest" in capsys.readouterr().err and len(gw.requests) == n
+    m_new = G.load_manifest(new)
+    assert "sampling profile differs" in G.record_compatible(old_rec, m_new)
+    # a new baseline under the new manifest
+    assert G.main(["baseline", *new_args]) == 0
+    sent = gw.requests[n:]
+    assert len(sent) == 10 and all(r["reasoning_effort"] == "low" for r in sent)
+    assert all(r["max_tokens"] == RUN.MAX_TOKENS["mcq"] + 1024 for r in sent)
+    assert all(r["chat_template_kwargs"] == {"enable_thinking": False} for r in sent)
+    new_dir = sorted((gate_env["root"] / "coder").glob("baseline-*"))[-1]
+    assert new_dir != old_dir
+    assert json.loads((new_dir / "gate-budget.json").read_text())["forced_reasoning"] == FORCED
+    rec = json.loads((new_dir / "gate.json").read_text())
+    assert rec["sampling"]["forced_reasoning"] == FORCED and rec["budget"]["policy"]["forced_reasoning"] == FORCED
+    rj = json.loads((new_dir / "gate-coder" / "run.json").read_text())
+    assert rj["thinking"] == "off" and rj["budget"]["forced_reasoning"] == FORCED
+    assert rj["budget"]["policy_sha256"] == m_new["sampling"]["budget_policy_sha256"]
+    # offline compare of the two baselines, bare run dirs included (no gate.json to tell the manifests apart):
+    # the run.json budget policy sha256 and max_tokens refuse it under either manifest
+    capsys.readouterr()
+    for man in (new, old):
+        assert G.main(["compare", str(old_dir), str(new_dir), "--manifest", str(man)]) == 4
+        assert "manifest sha256" in capsys.readouterr().err
+        bare = [str(old_dir / "gate-coder"), str(new_dir / "gate-coder")]
+        assert G.main(["compare", *bare, "--manifest", str(man)]) == 4
+        err = capsys.readouterr().err
+        assert "budget_policy_sha256" in err and "max_tokens" in err and "budget policy differs" in err
+    # and the new baseline serves a check under the new manifest
+    assert G.main(["check", *new_args, "--accept-aa"]) == 2
+
+
 def test_manifest_rejects_conflicting_caps(tmp_path):
     data = tmp_path / "d.jsonl"
     write_items(data, "t-mcq", 4)

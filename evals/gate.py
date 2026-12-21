@@ -87,7 +87,9 @@ METRIC_SCORERS = {"mae": {"cvss_mae"}, "mae_either": {"cvss_mae"}, "accuracy_eit
 EXCLUDE_OPS = sorted(k for k, (_, kind) in R.OPS.items() if kind == "drop")
 TOP_KEYS = {"schema", "name", "model", "status", "note", "alpha", "default_margin", "scorer_version", "sampling",
             "validity", "selection", "format", "suites"}
-SAMPLING_KEYS = {"thinking", "profile", "seed", "final_answer", "prompt_cache", "concurrency", "budget_policy_sha256"}
+SAMPLING_KEYS = {"thinking", "profile", "seed", "final_answer", "prompt_cache", "concurrency", "budget_policy_sha256",
+                 "forced_reasoning"}
+OPTIONAL_SAMPLING_KEYS = {"forced_reasoning"}   # absent from the manifest = absent from gate.json's sampling block
 VALIDITY_KEYS = {"max_api_error_rate"}
 SUITE_KEYS = {"name", "metric", "margin", "better", "min_parse_rate", "parse_margin", "max_tokens", "impute",
               "cvss_constant", "exclude", "note", "sources"}
@@ -163,8 +165,14 @@ def suite_caps(suites: Sequence[Dict[str, Any]]) -> Dict[str, int]:
 
 
 def budget_doc(m: Dict[str, Any]) -> Dict[str, Any]:
-    """The --budget-policy file the gate gives run.py: run.py's BUDGET_POLICY plus the manifest's per-suite caps."""
-    return {"name": str(m.get("name")), "suite_answer_tokens": suite_caps(m.get("suites") or [])}
+    """The --budget-policy file the gate gives run.py: run.py's BUDGET_POLICY plus the manifest's per-suite caps and,
+    when the manifest has one, its sampling.forced_reasoning block (run.py's BUDGET_POLICY comment: for a model
+    that cannot switch reasoning off; thinking stays "off")."""
+    doc: Dict[str, Any] = {"name": str(m.get("name")), "suite_answer_tokens": suite_caps(m.get("suites") or [])}
+    sp = m.get("sampling")
+    if isinstance(sp, dict) and "forced_reasoning" in sp:
+        doc["forced_reasoning"] = sp["forced_reasoning"]
+    return doc
 
 
 def budget_policy(m: Dict[str, Any]) -> Dict[str, Any]:
@@ -226,6 +234,11 @@ def load_manifest(path: Path, sealed: Optional[Sequence[Path]] = None, check_dat
         probs.append("sampling.prompt_cache must be false (the gate always sends cache_prompt=false)")
     if sp.get("concurrency") != 1:
         probs.append("sampling.concurrency must be 1")
+    if "forced_reasoning" in sp:
+        try:
+            RUN.forced_reasoning_block(sp["forced_reasoning"])
+        except ValueError as exc:
+            probs.append(f"sampling.forced_reasoning: {exc}")
     va = m.get("validity", {})
     if not isinstance(va, dict):
         probs.append("validity: an object")
@@ -417,7 +430,7 @@ def load_manifest(path: Path, sealed: Optional[Sequence[Path]] = None, check_dat
             got = budget_sha(budget_policy(m))
             if got != sp["budget_policy_sha256"]:
                 probs.append(f"sampling.budget_policy_sha256 does not match the policy with the per-suite caps "
-                             f"(it is {got})")
+                             f"and forced_reasoning (it is {got})")
         except SystemExit as exc:
             probs.append(f"budget policy: {exc}")
     else:
@@ -504,7 +517,8 @@ def manifest_problems(run: Dict[str, Any], m: Dict[str, Any], who: str) -> List[
         out.append(f"{who}: seed {smp.get('seed')}, the manifest wants {sp['seed']}")
     if (run.get("budget") or {}).get("policy_sha256") != sp["budget_policy_sha256"] or \
             (run.get("budget") or {}).get("flat_override"):
-        out.append(f"{who}: budget policy differs from the manifest's (per-suite caps included)")
+        out.append(f"{who}: budget policy differs from the manifest's (per-suite caps and forced_reasoning "
+                   "included)")
     if (run.get("followup") or {}).get("enabled"):
         out.append(f"{who}: the final-answer follow-up was on")
     if _cache_sent(run) != {"cache_prompt": False}:
@@ -562,7 +576,8 @@ def compatibility(base_dir: Path, cand_dir: Path, m: Dict[str, Any], allow_stale
 
 
 def public_sampling(m: Dict[str, Any]) -> Dict[str, Any]:
-    return {k: m["sampling"].get(k) for k in sorted(SAMPLING_KEYS)}
+    return {k: m["sampling"].get(k) for k in sorted(SAMPLING_KEYS)
+            if k not in OPTIONAL_SAMPLING_KEYS or k in m["sampling"]}
 
 
 def record_compatible(rec: Dict[str, Any], m: Dict[str, Any]) -> List[str]:
@@ -1172,9 +1187,11 @@ def preflight(m: Dict[str, Any], a, what: str, n_runs: int = 1, baseline_run: Op
     secs, how = estimate_seconds(m, baseline_run)
     secs *= n_runs
     caps = suite_caps(m["suites"])
+    fr = m["sampling"].get("forced_reasoning")
     log(f"gate {what}: model {a.model}, {len(manifest_items(m))} items in {len(m['suites'])} suite(s)"
         f"{f' x {n_runs} runs' if n_runs > 1 else ''} (manifest {m['name']}, thinking off, greedy, prompt cache off, "
-        f"concurrency 1{', caps ' + json.dumps(caps) if caps else ''}), estimated ~{secs / 3600:.1f} h ({how})")
+        f"concurrency 1{', caps ' + json.dumps(caps) if caps else ''}"
+        f"{', forced reasoning ' + json.dumps(fr) if fr else ''}), estimated ~{secs / 3600:.1f} h ({how})")
     if a.model in RUN.SWAPPING_ALIASES:
         log(f"note: '{a.model}' loads on both GPUs and evicts coder/coder-fast while it runs")
     if not a.yes:

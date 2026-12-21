@@ -319,9 +319,14 @@ def llama_swap_template() -> Path:
 def test_llama_swap_entry_from_template():
     path = llama_swap_template()
     assert path.is_file(), f"SPARK_LLAMA_SWAP_TEMPLATE={path} does not exist"
-    e = RUN.llama_swap_entry("coder", path)
-    assert e["model_id"] == "qwen3.8-27b" and "${image}" not in e["cmd"] and "llama.cpp:server-cuda@sha256" in e["cmd"]
-    assert e["server_flags"]["--temp"] == "0.6"
+    # what the coder entry must carry comes from the vendored C4 vectors (the deck's contract), not from constants
+    # here, so a model change behind the alias needs a contract refresh and no edit to this test
+    c = json.loads((LST.FIXTURE.parent / "contracts" / "serving-vectors.json").read_text())["coder"]
+    e = RUN.llama_swap_entry(c["alias"], path)
+    assert e["model_id"] == c["model_id"] and c["no_unexpanded"] not in e["cmd"] and c["image_pinned"] in e["cmd"]
+    assert "llama.cpp:server-cuda" in e["cmd"]
+    for flag, value in c["server_flags"].items():
+        assert e["server_flags"][flag] == value
     assert RUN.llama_swap_entry("no-such-alias", path) is None
 
 
@@ -713,6 +718,108 @@ def test_budget_policy_is_declared_recorded_and_guards_resume(gw, env, tmp_path)
         RUN.load_budget_policy(str(tmp_path / "missing.json"))
 
 
+@pytest.mark.parametrize("block, msg", [
+    ({"effort": "none", "allowance": 1024}, "effort must be one of"),
+    ({"effort": "low"}, "allowance must be a positive integer"),
+    ({"effort": "low", "allowance": 0}, "allowance must be a positive integer"),
+    ({"effort": "low", "allowance": True}, "allowance must be a positive integer"),
+    ({"effort": "low", "allowance": 1024, "budget_tokens": 1}, "unknown key"),
+    ("low", "want an object"),
+])
+def test_forced_reasoning_block_is_validated(tmp_path, block, msg):
+    pol = tmp_path / "budget.json"
+    pol.write_text(json.dumps({"forced_reasoning": block}))
+    with pytest.raises(SystemExit, match="forced_reasoning: .*" + msg):
+        RUN.load_budget_policy(str(pol))
+
+
+def test_forced_reasoning_is_absent_by_default_and_part_of_the_policy_sha(tmp_path):
+    sha = lambda p: RUN.sha256_text(json.dumps(p, sort_keys=True))  # noqa: E731
+    assert "forced_reasoning" not in RUN.BUDGET_POLICY and "forced_reasoning" not in RUN.load_budget_policy(None)
+    pol = tmp_path / "budget.json"
+    pol.write_text(json.dumps({"name": "p"}))
+    plain = RUN.load_budget_policy(str(pol))
+    pol.write_text(json.dumps({"name": "p", "forced_reasoning": None}))
+    assert RUN.load_budget_policy(str(pol)) == plain and "forced_reasoning" not in plain
+    shas = {sha(plain)}
+    for eff, n in (("low", 1024), ("low", 2048), ("medium", 1024)):
+        pol.write_text(json.dumps({"name": "p", "forced_reasoning": {"effort": eff, "allowance": n}}))
+        got = RUN.load_budget_policy(str(pol))
+        assert got["forced_reasoning"] == {"effort": eff, "allowance": n}
+        assert {k: v for k, v in got.items() if k != "forced_reasoning"} == plain
+        shas.add(sha(got))
+    assert len(shas) == 4
+
+
+def test_forced_reasoning_max_tokens_arithmetic():
+    def args(fr=None, flat=None, hard=None):
+        pol = dict(RUN.BUDGET_POLICY, suite_answer_tokens={"s-ref": 512}, **({"forced_reasoning": fr} if fr else {}))
+        return type("A", (), {"max_tokens": flat, "think_budget": 8192, "budget_policy": pol})()
+    fr = {"effort": "low", "allowance": 1024}
+    mcq, ref = {"type": "mcq", "suite": "s"}, {"type": "freeform", "suite": "s-ref"}
+    assert [RUN.max_tokens_for(i, args(), "off") for i in (mcq, ref)] == [1024, 512]
+    assert [RUN.max_tokens_for(i, args(fr), "off") for i in (mcq, ref)] == [2048, 1536]
+    assert RUN.answer_budget_for(mcq, args(fr)) == 1024                       # the answer budget itself is unchanged
+    for mode in ("on", "default"):                                           # thinking on/default: think_budget only
+        assert RUN.max_tokens_for(mcq, args(fr), mode) == RUN.max_tokens_for(mcq, args(), mode) == 1024 + 8192
+        assert RUN.forced_reasoning_for(args(fr), mode) is None
+    assert RUN.max_tokens_for(mcq, args(fr, flat=64), "off") == 64           # a flat cap gets no allowance
+    big = {"effort": "low", "allowance": RUN.HARD_MAX_TOKENS}
+    assert RUN.max_tokens_for(mcq, args(big), "off") == RUN.HARD_MAX_TOKENS  # still capped
+
+
+def test_forced_reasoning_request_body_and_run_json(gw, env, tmp_path):
+    """With the block: reasoning_effort and the allowance on thinking-off requests only, recorded in run.json.
+    Without it: the request body is what it always was."""
+    common = ("--suite", str(SAMPLES / "mcq.jsonl"), "--model", "coder", "--limit", "1", "--no-final-answer")
+    assert RUN.main(base_args(env, gw, *common, "--run-name", "plain")) == 0
+    plain = dict(gw.requests[0])
+    assert "reasoning_effort" not in plain and plain["max_tokens"] == RUN.MAX_TOKENS["mcq"]
+    assert list(plain) == ["model", "messages", "stream", "max_tokens", *RUN.SAMPLING_PROFILES["off"], "seed",
+                           "chat_template_kwargs"]
+    assert plain["chat_template_kwargs"] == {"enable_thinking": False}
+    b0 = _rj(env, "plain-coder")["budget"]
+    assert "forced_reasoning" not in b0 and "forced_reasoning" not in b0["policy"]
+    assert b0["policy_sha256"] == RUN.sha256_text(json.dumps(RUN.BUDGET_POLICY, sort_keys=True))
+    assert "reasoning_effort" not in _rj(env, "plain-coder")["request_params"]
+    pol = tmp_path / "budget.json"
+    pol.write_text(json.dumps({"name": RUN.BUDGET_POLICY["name"],
+                               "forced_reasoning": {"effort": "low", "allowance": 1024}}))
+    del gw.requests[:]
+    assert RUN.main(base_args(env, gw, *common, "--run-name", "fr", "--thinking", "off,on",
+                              "--budget-policy", str(pol))) == 0
+    off, on = gw.requests
+    assert off == {**plain, "reasoning_effort": "low", "max_tokens": RUN.MAX_TOKENS["mcq"] + 1024}
+    assert list(off) == [*plain, "reasoning_effort"] and off["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "reasoning_effort" not in on and on["max_tokens"] == RUN.MAX_TOKENS["mcq"] + RUN.DEFAULT_THINK_BUDGET
+    rj = _rj(env, "fr-coder")
+    assert rj["budget"]["forced_reasoning"] == rj["budget"]["policy"]["forced_reasoning"] == {
+        "effort": "low", "allowance": 1024}
+    assert rj["budget"]["policy_sha256"] != b0["policy_sha256"]
+    assert rj["budget"]["per_suite"]["sample-mcq"] == {"answer": 1024, "max_tokens": 2048, "items_with_own_cap": 0}
+    assert rj["request_params"]["reasoning_effort"] == "low" and rj["max_tokens"]["mcq"] == 2048
+    assert R.read_jsonl(run_dir(env, "fr-coder") / "responses.jsonl")[0]["request"]["reasoning_effort"] == "low"
+    think = _rj(env, "fr-coder-think")
+    assert "forced_reasoning" not in think["budget"] and "reasoning_effort" not in think["request_params"]
+    assert think["budget"]["policy_sha256"] == rj["budget"]["policy_sha256"]
+    # a run made without the block is not resumed with it (budget policy sha256)
+    with pytest.raises(SystemExit, match="budget policy"):
+        RUN.main(base_args(env, gw, *common, "--run-name", "plain", "--budget-policy", str(pol)))
+
+
+def test_forced_reasoning_is_not_sent_on_the_final_answer_followup(gw, env, tmp_path):
+    pol = tmp_path / "budget.json"
+    pol.write_text(json.dumps({"forced_reasoning": {"effort": "low", "allowance": 1024}}))
+    gw.answer = lambda body: "no letter here"
+    assert RUN.main(["--key-file", env["key"], "--site-env", env["site"], "--results", env["results"],
+                     "--base-url", gw.url, "--backoff", "0", "--run-name", "frfa", "--final-answer",
+                     "--suite", str(SAMPLES / "mcq.jsonl"), "--model", "coder", "--limit", "1",
+                     "--budget-policy", str(pol)]) == 0
+    first, follow = gw.requests
+    assert first["reasoning_effort"] == "low" and first["max_tokens"] == RUN.MAX_TOKENS["mcq"] + 1024
+    assert "reasoning_effort" not in follow and follow["max_tokens"] == 32
+
+
 def test_truncation_is_recorded_per_item(env):
     gw = FakeGateway()
     gw.think_only = True
@@ -749,7 +856,8 @@ def test_run_json_records_prompts_items_harness_and_unknown_serving(gw, env):
     assert run["scorer_version"]["value"] and run["scorer_version"]["source"]
     f = run["serving"]["fields"]
     # not probed, no static file: from the repo template, or explicitly unknown with a reason
-    assert f["quant"] == {"value": "UD-Q4_K_XL", "source": "llama-swap template (the live config may differ) "
+    # coder's file in the C4 fixture and the deck template: Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf
+    assert f["quant"] == {"value": "Q4_K", "source": "llama-swap template (the live config may differ) "
                                                            "(parsed from the file name)"}
     assert f["chat_template_sha256"]["value"] is None and "not probed" in f["chat_template_sha256"]["reason"]
     assert f["llama_cpp_build"] == {"value": "b0-test", "source": "response system_fingerprint"}
@@ -1422,13 +1530,15 @@ def test_R3_family_is_resolved_from_the_served_model_file(tmp_path):
     """An alias that hides its lineage ('judge-x') served from a Qwen weights file overlaps a Qwen contestant."""
     cfg = tmp_path / "serving.json"
     cfg.write_text(json.dumps({"models": {"judge-x": {"model_file": "Qwen3-32B-Q8_0.gguf"}}}))
-    a = RUN.parse_args(["--suite", "x", "--model", "coder", "--grader-model", "judge-x", "--serving-config", str(cfg)])
-    pairs = RUN.family_pairs(["judge-x"], ["coder"], a)
+    a = RUN.parse_args(["--suite", "x", "--model", "coder-fast", "--grader-model", "judge-x",
+                        "--serving-config", str(cfg)])
+    pairs = RUN.family_pairs(["judge-x"], ["coder-fast"], a)
     assert any(p["grader"] == "judge-x" and "family" in p["reason"] for p in pairs)
     clean = tmp_path / "serving2.json"
     clean.write_text(json.dumps({"models": {"judge-x": {"model_file": "gemma-4-31B-Q4.gguf"}}}))
-    b = RUN.parse_args(["--suite", "x", "--model", "coder", "--grader-model", "judge-x", "--serving-config", str(clean)])
-    assert not any("family" in p["reason"] for p in RUN.family_pairs(["judge-x"], ["coder"], b))
+    b = RUN.parse_args(["--suite", "x", "--model", "coder-fast", "--grader-model", "judge-x",
+                        "--serving-config", str(clean)])
+    assert not any("family" in p["reason"] for p in RUN.family_pairs(["judge-x"], ["coder-fast"], b))
 
 
 def test_R3_make_c1_generates_the_freeze_manifest_and_the_run_script(tmp_path):

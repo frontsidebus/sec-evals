@@ -496,7 +496,7 @@ def test_load_judge_grades_refuses_non_v2_or_family_judges(tmp_path):
     dirs, _ = fake_runs(tmp_path, models=("coder",), n_items=2)
     v2 = __import__("hashlib").sha256((EVALS / "prompts" / "llm_judge.md").read_bytes()).hexdigest()
     rj = dirs[0] / "run.json"
-    rj.write_text(json.dumps({"model": "coder", "grader": {"model": "big", "prompt_sha256": v2}}))
+    rj.write_text(json.dumps({"model": "coder", "grader": {"model": "vision", "prompt_sha256": v2}}))  # same weights
     with pytest.raises(ValueError, match="not independent"):
         JC.load_judge_grades(dirs, ["coder"])
     rj.write_text(json.dumps({"model": "coder", "grader": {"models": ["claude:x"], "prompt_sha256": "old"}}))
@@ -545,7 +545,7 @@ def test_load_rows_keeps_grader_errors_as_fail(tmp_path):
 
 
 def test_perturb_cli_writes_plan_and_refuses_to_grade_without_confirmation(tmp_path):
-    dirs, data = fake_runs(tmp_path, models=("coder", "vision"), n_items=6)
+    dirs, data = fake_runs(tmp_path, models=("coder-fast", "vision"), n_items=6)
     for d in dirs:
         rows = R.read_jsonl(d / "responses.jsonl")
         (d / "responses.jsonl").write_text("".join(
@@ -558,7 +558,7 @@ def test_perturb_cli_writes_plan_and_refuses_to_grade_without_confirmation(tmp_p
     plan = R.read_jsonl(out)
     assert len(plan) == 6 and {p["transform"] for p in plan} == {"json_to_prose", "strip_markdown"}
     assert JC.main(base + ["--grade"]) == 3
-    assert JC.main(base[:-1] + ["big", "--grade", "--yes-call-model"]) == 2  # same family (qwen) as coder
+    assert JC.main(base[:-1] + ["big", "--grade", "--yes-call-model"]) == 2  # same family (qwen) as coder-fast
     assert JC.main(base[:-1] + ["mystery", "--grade", "--yes-call-model"]) == 2  # unknown family: fail closed
 
 
@@ -648,13 +648,19 @@ def test_precheck_v2_hard_negatives(text):
 def test_family_table_and_overlap():
     t = G.load_families()
     assert t["version"] == "families-v3"
-    for alias in ("coder", "coder-fast", "big", "flash", "local/qwen3.8-flash-next"):
+    for alias in ("coder-fast", "big", "flash", "local/qwen3.8-flash-next"):
         assert G.model_families(alias) == {"qwen"}
-    assert G.model_families("vision") == {"gemma"} and "hermes" in G.model_families("hermes")
+    for name in ("coder", "vision", "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"):   # one model behind both aliases
+        assert G.model_families(name) == {"muse"}
+    assert G.model_families("Qwen3.8-27B-UD-Q4_K_XL.gguf") == {"qwen"}        # coder's earlier weights still resolve
+    assert G.model_families("gemma-4-31B-it-qat-UD-Q4_K_XL.gguf") == {"gemma"}
+    assert "hermes" in G.model_families("hermes")
     assert G.model_families("claude:some-model") == {"claude"} and G.model_families("Qwen3-72B") == {"qwen"}
     assert G.model_families("mystery-7b") is None
-    ov = G.family_overlap(["big"], ["coder", "vision"])
-    assert ov == [{"grader": "big", "candidate": "coder", "reason": "family", "shared": ["qwen"]}]
+    ov = G.family_overlap(["big"], ["coder-fast", "vision"])
+    assert ov == [{"grader": "big", "candidate": "coder-fast", "reason": "family", "shared": ["qwen"]}]
+    assert G.family_overlap(["vision"], ["coder"]) == [
+        {"grader": "vision", "candidate": "coder", "reason": "family", "shared": ["muse"]}]
     assert G.family_overlap(["claude:x"], ["coder", "vision", "hermes", "flash"]) == []
     assert G.family_overlap(["coder"], ["coder"])[0]["reason"] == "self"
     unk = G.family_overlap(["mystery-7b"], ["coder"])
@@ -668,17 +674,17 @@ def test_family_table_covers_every_protocol_contestant():
 
 # ------------------------------------------------------------------------------------------- self-preference, quintiles
 def _votes(self_bonus, seed=0, n_items=150):
-    """Answers from coder (qwen), vision (gemma), hermes; judges big (qwen) and claude:x. big adds self_bonus
+    """Answers from coder-fast (qwen), vision (muse), hermes; judges big (qwen) and claude:x. big adds self_bonus
     log-odds to qwen answers."""
     rng = random.Random(seed)
     rows = []
     for i in range(n_items):
         q = rng.gauss(0, 1)
-        for m, mq in (("coder", 0.3), ("vision", 0.0), ("hermes", -0.2)):
+        for m, mq in (("coder-fast", 0.3), ("vision", 0.0), ("hermes", -0.2)):
             chars = rng.randint(100, 2000)
             f1 = rng.random()
             for j in ("big", "claude:x"):
-                z = q + mq + (self_bonus if (j == "big" and m == "coder") else 0.0) + rng.gauss(0, 1)
+                z = q + mq + (self_bonus if (j == "big" and m == "coder-fast") else 0.0) + rng.gauss(0, 1)
                 rows.append({"id": f"i{i}", "model": m, "judge": j, "passed": z > 0, "chars": chars,
                              "ref_f1": f1, "type": "extract"})
     return rows
@@ -720,14 +726,16 @@ def test_length_quintiles(tmp_path):
 def test_served_identity_decides_family_and_conflicts_fail_closed():
     assert G.model_families("/models/gguf/x/gemma-4-31B-it-qat-UD-Q4_K_XL.gguf") == {"gemma"}
     assert G.model_families("QWEN3.8-27B-UD-Q4_K_XL.GGUF") == {"qwen"}
-    ok = {"coder": {"model_file": "Qwen3.8-27B-UD-Q4_K_XL.gguf"}}
+    ok = {"coder": {"model_file": "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"}}
     assert G.family_overlap(["claude:x"], ["coder"], identities=ok) == []
+    old = {"coder": {"model_file": "Qwen3.8-27B-UD-Q4_K_XL.gguf"}}    # the alias no longer means these weights
+    assert G.family_overlap(["claude:x"], ["coder"], identities=old)[0]["reason"] == "identity_conflict"
     swapped = {"coder": {"model_file": "gemma-4-31B-it-qat-UD-Q4_K_XL.gguf"}}
     ov = G.family_overlap(["claude:x"], ["coder"], identities=swapped)
     assert ov and ov[0]["reason"] == "identity_conflict"
     # an independent-looking alias that actually serves a contestant's family is caught through the served file
     disguised = {"judge-x": {"model_file": "Qwen3-Coder-Next-UD-IQ4_NL.gguf"}}
-    ov = G.family_overlap(["judge-x"], ["coder"], identities=disguised)
+    ov = G.family_overlap(["judge-x"], ["coder-fast"], identities=disguised)
     assert ov and ov[0]["reason"] == "family" and ov[0]["shared"] == ["qwen"]
     unknown_file = {"coder": {"model_file": "weird.gguf"}}
     assert G.family_overlap(["claude:x"], ["coder"], identities=unknown_file)[0]["reason"] == "identity_conflict"
@@ -782,18 +790,18 @@ def test_check_condition_per_item_refuses_mixed():
 
 
 def _fam_votes(rng, own_eff=0.0, len_own=0.0, judge_len_slope=None, n_items=150):
-    fam = {"coder": "qwen", "big": "qwen", "vision": "gemma", "hermes": "hermes", "claude": "claude"}
+    fam = {"coder-fast": "qwen", "big": "qwen", "gemma-4": "gemma", "hermes": "hermes", "claude": "claude"}
     judge_len_slope = judge_len_slope or {}
     rows = []
     for i in range(n_items):
         diff = rng.gauss(0, 1)
-        q = {m: rng.gauss(0, .7) for m in ("big", "coder", "hermes", "vision")}
+        q = {m: rng.gauss(0, .7) for m in ("big", "coder-fast", "hermes", "gemma-4")}
         for m in q:
             ll = math.log1p(400) + rng.gauss(0, .6) + (len_own if fam[m] == "gemma" else 0.0)
             f1 = min(1.0, max(0.0, rng.gauss(.3, .1)))
-            for j in ("claude", "coder", "vision"):
-                eta = (0.8 + diff + q[m] + {"claude": 0, "coder": .3, "vision": -.2}[j] + own_eff * (fam[j] == fam[m])
-                       + judge_len_slope.get(j, .5) * (ll - math.log1p(400)) + 2 * (f1 - .3))
+            for j in ("claude", "coder-fast", "gemma-4"):
+                eta = (0.8 + diff + q[m] + {"claude": 0, "coder-fast": .3, "gemma-4": -.2}[j]
+                       + own_eff * (fam[j] == fam[m]) + judge_len_slope.get(j, .5) * (ll - math.log1p(400)) + 2 * (f1 - .3))
                 rows.append({"id": f"it{i}", "model": m, "judge": j, "passed": rng.random() < 1 / (1 + math.exp(-eta)),
                              "chars": int(math.expm1(ll)), "ref_f1": f1, "type": "x"})
     return rows
@@ -802,15 +810,15 @@ def _fam_votes(rng, own_eff=0.0, len_own=0.0, judge_len_slope=None, n_items=150)
 def test_selfpref_r3_no_false_flag_from_length_and_recovers_planted_effect():
     pytest.importorskip("numpy")
     rng = random.Random(11)
-    null = [JC._selfpref_fit(_fam_votes(rng, len_own=.8, judge_len_slope={"vision": 1.5}), "family")
+    null = [JC._selfpref_fit(_fam_votes(rng, len_own=.8, judge_len_slope={"gemma-4": 1.5}), "family")
             for _ in range(8)]
     assert abs(sum(f["coef_own"] for f in null) / len(null)) < 0.15
     assert sum(abs(f["coef_own"] / f["se_own"]) > 1.96 for f in null) <= 1
     # the 10% criterion is on the Monte Carlo mean (200 reps in the scratchpad validation: 1.028); 30 reps here
     planted = [JC._selfpref_fit(_fam_votes(rng, own_eff=1.0), "family")["coef_own"] for _ in range(30)]
     assert abs(sum(planted) / len(planted) - 1.0) < 0.10   # no shrinkage beyond 10%
-    f = JC._selfpref_fit(_fam_votes(rng, judge_len_slope={"vision": 1.5}), "family")
-    assert f["length_slope_by_judge"]["vision"] > f["length_slope_by_judge"]["claude"]
+    f = JC._selfpref_fit(_fam_votes(rng, judge_len_slope={"gemma-4": 1.5}), "family")
+    assert f["length_slope_by_judge"]["gemma-4"] > f["length_slope_by_judge"]["claude"]
 
 
 def test_selfpref_refuses_unknown_families():
@@ -866,7 +874,8 @@ def test_family_lineage_r4():
                   "Nous-Hermes-2-Mixtral.gguf"):
         assert G.model_families(brand) is None, brand          # fine-tune brand without declared base: unknown
     assert G.model_families("/models/llama/gemma-4-31B-it-Q8_0.gguf") == {"gemma"}   # basename only
-    ov = G.family_overlap(["judgeX"], ["coder"], identities={"judgeX": {"model_file": "Hermes-4-14B-Q4_K_M.gguf"}})
+    ov = G.family_overlap(["judgeX"], ["coder-fast"],
+                          identities={"judgeX": {"model_file": "Hermes-4-14B-Q4_K_M.gguf"}})
     assert ov and ov[0]["reason"] == "family" and "qwen" in ov[0]["shared"]
     ov = G.family_overlap(["judgeX"], ["coder"], identities={"judgeX": {"model_file": "OpenThinker3-7B-Q8_0.gguf"}})
     assert ov and ov[0]["reason"] == "identity_conflict"
