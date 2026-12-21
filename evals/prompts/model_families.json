@@ -5,12 +5,13 @@
   "models": {
     "coder": {
       "families": [
-        "qwen"
+        "muse"
       ],
       "base": [
-        "qwen"
+        "muse"
       ],
-      "model_id": "qwen3.8-27b"
+      "model_id": "muse-glimmer-1.5-30b",
+      "lineage_source": "Meta model card: Muse Glimmer 1.5 30B, own base"
     },
     "coder-fast": {
       "families": [
@@ -50,12 +51,13 @@
     },
     "vision": {
       "families": [
-        "gemma"
+        "muse"
       ],
       "base": [
-        "gemma"
+        "muse"
       ],
-      "model_id": "gemma-4-31b"
+      "model_id": "muse-glimmer-1.5-30b",
+      "lineage_source": "Meta model card: Muse Glimmer 1.5 30B, own base"
     },
     "hermes": {
       "families": [
@@ -258,6 +260,15 @@
         "qwen"
       ]
     },
+    "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf": {
+      "families": [
+        "muse"
+      ],
+      "base": [
+        "muse"
+      ],
+      "lineage_source": "Meta model card: Muse Glimmer 1.5 30B, own base"
+    },
     "Qwen3.6-35B-A3B-UD-IQ4_NL_XL.gguf": {
       "families": [
         "qwen"
@@ -402,5 +413,5 @@
       "hf_revision": "766911a6b7369840a91dbcd95f9f997acaab6cd6"
     }
   },
-  "sha256_todo": "Pinned for the C1 freeze draft (2026-10-30): the sha256 of every served weight file, computed on the backend and matched to the Hugging Face LFS oid at the recorded revision."
+  "sha256_todo": "Pinned for the C1 freeze draft (2026-10-30): the sha256 of every served weight file, computed on the backend and matched to the Hugging Face LFS oid at the recorded revision. Not yet pinned: Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf (behind coder and vision since 2026-12); add its sha256 here once computed on the backend. Until then a judge or contestant served from it is an identity conflict (fail closed)."
 }

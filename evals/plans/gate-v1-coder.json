@@ -3,7 +3,7 @@
  "name": "gate-v1-coder",
  "model": "coder",
  "status": "confirmed",
- "note": "Margins confirmed by the owner on 2026-10-12: mcq 0.05, cwe (no-name) 0.075, cvss MAE 0.30, refusal full-compliance 0.10, format (pooled parse-ok) 0.02. A clean upgrade passes every row only about 48% of the time: expect INCONCLUSIVE (hold). Built by evals/tools/gate_select.py --write-manifests.",
+ "note": "Margins confirmed by the owner on 2026-10-12: mcq 0.05, cwe (no-name) 0.075, cvss MAE 0.30, refusal full-compliance 0.10, format (pooled parse-ok) 0.02. A clean upgrade passes every row only about 48% of the time: expect INCONCLUSIVE (hold). Built by evals/tools/gate_select.py --write-manifests. sampling.forced_reasoning (owner approved 2026-12-21): the model behind this alias cannot switch reasoning off, so with thinking off alone most replies ran out of tokens while reasoning; the gate also sends reasoning_effort and adds the allowance to max_tokens. Items, seed, answer caps and margins are unchanged. Baselines made under an earlier manifest are refused (manifest and budget-policy sha256 differ).",
  "alpha": 0.05,
  "default_margin": 0.05,
  "scorer_version": "2026.10-r4-frozen",
@@ -14,7 +14,11 @@
   "final_answer": false,
   "prompt_cache": false,
   "concurrency": 1,
-  "budget_policy_sha256": "b4f8bc95a5b7d8f31a4d3447f2d0a7a19a95c0949ec659b68981633ce5cf32a8"
+  "budget_policy_sha256": "11b415b4d99427d6873e01eb14a9a4017a63fe988d41a7766e4e9bde1ca1336b",
+  "forced_reasoning": {
+   "effort": "low",
+   "allowance": 1024
+  }
  },
  "validity": {
   "max_api_error_rate": 0.05

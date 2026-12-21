@@ -68,7 +68,7 @@ HELDOUT_MANIFEST = EVALS_DIR / "datasets" / "heldout" / "heldout-v1.json"
 MODEL_FAMILIES = EVALS_DIR / "prompts" / "model_families.json"
 INTERVENTIONS = EVALS_DIR / "plans" / "c1-interventions.json"   # the pinned D6 prompt and D8 server commands
 ATTEMPTS_LEDGER = EVALS_DIR / "plans" / "attempts-C1.jsonl"   # append-only: one line per confirmatory attempt   # written by the judge area; read here
-SWAPPING_ALIASES = {"big", "vision", "hermes", "flash"}   # these take both GPUs and evict the coding pair
+SWAPPING_ALIASES = {"big", "hermes", "flash"}             # these take both GPUs and evict the coding pair
 
 DEFAULT_SYSTEM = {
     "mcq": ("You are a security expert answering a multiple-choice question. Choose the single best option. "
@@ -356,7 +356,15 @@ def sampling_for(args, thinking: str) -> Dict[str, Any]:
 #   reasons past think_budget eats into its own answer budget and is recorded as truncated (finish_reason
 #   "length"); it is never silently extended.
 # suite_answer_tokens: optional per-suite answer budgets that replace the per-type value.
-# Precedence per item: --max-tokens (flat, smoke runs) > item meta.max_tokens > suite > type; then + think_budget.
+# forced_reasoning: optional {"effort": low|medium|high|xhigh, "allowance": n}, absent by default. For a model that
+#   cannot switch reasoning off (it ignores enable_thinking=false). Applies to thinking off only: the request still
+#   sends enable_thinking=false, also sends top-level reasoning_effort, and max_tokens is the answer budget +
+#   allowance. A reply that reasons past the allowance eats into its answer budget and is recorded as truncated, as
+#   with think_budget. Thinking on/default ignore the block (think_budget applies, no effort is sent). Without the
+#   block, request bodies and the policy sha256 are what they were before the key existed.
+# Precedence per item: --max-tokens (flat, smoke runs) > item meta.max_tokens > suite > type; then + think_budget
+# (thinking on/default) or + forced_reasoning.allowance (thinking off, when the policy has the block).
+REASONING_EFFORTS = ("low", "medium", "high", "xhigh")
 BUDGET_POLICY: Dict[str, Any] = {"name": "default-2026-10", "answer_tokens": dict(MAX_TOKENS),
                                  "suite_answer_tokens": {}, "think_budget": DEFAULT_THINK_BUDGET,
                                  "hard_max": HARD_MAX_TOKENS}
@@ -364,7 +372,8 @@ BUDGET_POLICY: Dict[str, Any] = {"name": "default-2026-10", "answer_tokens": dic
 
 def load_budget_policy(path: Optional[str]) -> Dict[str, Any]:
     """BUDGET_POLICY, or a JSON file that overrides parts of it:
-    {"name", "answer_tokens": {type: n}, "suite_answer_tokens": {suite: n}, "think_budget": n}."""
+    {"name", "answer_tokens": {type: n}, "suite_answer_tokens": {suite: n}, "think_budget": n,
+    "forced_reasoning": {"effort": e, "allowance": n}}."""
     pol = json.loads(json.dumps(BUDGET_POLICY))
     if not path:
         return pol
@@ -389,8 +398,28 @@ def load_budget_policy(path: Optional[str]) -> Dict[str, Any]:
         if not isinstance(tb, int) or isinstance(tb, bool) or tb < 0:
             raise SystemExit("--budget-policy: think_budget must be a non-negative integer")
         pol["think_budget"] = tb
+    if given.get("forced_reasoning") is not None:
+        try:
+            pol["forced_reasoning"] = forced_reasoning_block(given["forced_reasoning"])
+        except ValueError as exc:
+            raise SystemExit(f"--budget-policy: forced_reasoning: {exc}") from None
     pol["name"] = str(given.get("name") or Path(path).stem)
     return pol
+
+
+def forced_reasoning_block(v: Any) -> Dict[str, Any]:
+    """A validated forced_reasoning block (ValueError otherwise): exactly {"effort", "allowance"}."""
+    if not isinstance(v, dict):
+        raise ValueError('want an object {"effort": ..., "allowance": ...}')
+    unknown = sorted(set(v) - {"effort", "allowance"})
+    if unknown:
+        raise ValueError(f"unknown key(s) {unknown}")
+    if v.get("effort") not in REASONING_EFFORTS:
+        raise ValueError(f"effort must be one of {', '.join(REASONING_EFFORTS)}")
+    n = v.get("allowance")
+    if not isinstance(n, int) or isinstance(n, bool) or n <= 0:
+        raise ValueError("allowance must be a positive integer")
+    return {"effort": v["effort"], "allowance": n}
 
 
 def _policy(args) -> Dict[str, Any]:
@@ -409,12 +438,19 @@ def answer_budget_for(item: Dict[str, Any], args) -> int:
         or MAX_TOKENS[item["type"]]
 
 
+def forced_reasoning_for(args, thinking: str) -> Optional[Dict[str, Any]]:
+    """The policy's forced_reasoning block when it applies (thinking off only), else None."""
+    return (_policy(args).get("forced_reasoning") or None) if thinking == "off" else None
+
+
 def max_tokens_for(item: Dict[str, Any], args, thinking: str) -> int:
-    if args.max_tokens:  # a flat cap (smoke runs): no thinking budget added, as before
+    if args.max_tokens:  # a flat cap (smoke runs): no thinking budget or reasoning allowance added
         return min(args.max_tokens, HARD_MAX_TOKENS)
     base = answer_budget_for(item, args)
     if thinking != "off":
         base += args.think_budget
+    else:
+        base += (forced_reasoning_for(args, thinking) or {}).get("allowance", 0)
     return min(base, HARD_MAX_TOKENS)
 
 
@@ -889,11 +925,15 @@ class Run:
             if (it.get("meta") or {}).get("max_tokens"):
                 ps["item_caps"] += 1
         flat = lambda v: sorted(v)[0] if len(v) == 1 else sorted(v)  # noqa: E731
-        return {"policy": pol, "policy_sha256": sha256_text(json.dumps(pol, sort_keys=True)),
-                "flat_override": a.max_tokens or None,
-                "think_budget": a.think_budget if self.thinking != "off" else 0,
-                "per_suite": {s: {"answer": flat(v["answer"]), "max_tokens": flat(v["max_tokens"]),
-                                  "items_with_own_cap": v["item_caps"]} for s, v in sorted(per_suite.items())}}
+        out = {"policy": pol, "policy_sha256": sha256_text(json.dumps(pol, sort_keys=True)),
+               "flat_override": a.max_tokens or None,
+               "think_budget": a.think_budget if self.thinking != "off" else 0,
+               "per_suite": {s: {"answer": flat(v["answer"]), "max_tokens": flat(v["max_tokens"]),
+                                 "items_with_own_cap": v["item_caps"]} for s, v in sorted(per_suite.items())}}
+        fr = forced_reasoning_for(a, self.thinking)
+        if fr:  # what this run applied (the policy and its sha256 carry the block either way)
+            out["forced_reasoning"] = dict(fr)
+        return out
 
     def _config(self, datasets, site, grader_cfg) -> Dict[str, Any]:
         a = self.args
@@ -1112,6 +1152,9 @@ class Run:
                                 **self.sampling, "seed": self.seed}
         if self.thinking in ("on", "off"):
             body["chat_template_kwargs"] = {"enable_thinking": self.thinking == "on"}
+        fr = forced_reasoning_for(a, self.thinking)
+        if fr:  # a model that ignores enable_thinking=false: bound its reasoning instead (BUDGET_POLICY comment)
+            body["reasoning_effort"] = fr["effort"]
         if getattr(a, "no_prompt_cache", False):
             body["cache_prompt"] = False   # llama-server: no KV reuse across requests (A/A determinism)
         return body
@@ -1217,6 +1260,10 @@ class Run:
                                        {"role": "user", "content": self.FINAL_ANSWER_PROMPT}]
         body = self.request_body(item, msgs)
         body["max_tokens"] = 32
+        # The follow-up is as it was before forced_reasoning existed: no effort, no allowance. A model that cannot
+        # switch reasoning off spends the 32 tokens reasoning, so the follow-up is of no use to it (the gate has
+        # it off).
+        body.pop("reasoning_effort", None)
         # Always thinking off: with thinking on, the model spends all 32 tokens reasoning and returns no answer.
         body["chat_template_kwargs"] = {"enable_thinking": False}
         try:
@@ -1414,6 +1461,7 @@ def make_grader(client: Optional[GatewayClient], model: str, template: str, args
         vals = {"NONCE": nonce, "QUESTION": user_content(item),
                 "RUBRIC": spec["rubric"] or "(none given: grade by the reference)", "REFERENCE": ref, "CANDIDATE": cand}
         prompt = re.sub(r"@@([A-Z]+)@@", lambda m: vals.get(m.group(1), m.group(0)), template)
+        # forced_reasoning is not applied to grader calls: a judge must be a model that honours thinking off.
         body = {"model": model, "messages": [{"role": "user", "content": prompt}], "max_tokens": 512,
                 "temperature": 0, "seed": args.seed, "stream": False,
                 "chat_template_kwargs": {"enable_thinking": False}, "response_format": {"type": "json_object"}}
@@ -1576,7 +1624,7 @@ def parse_args(argv: Optional[List[str]] = None):
                          "defaults apply; for resuming or reproducing old runs only")
     ap.add_argument("--max-tokens", type=int, help="flat output cap for every item (smoke runs; replaces the policy)")
     ap.add_argument("--budget-policy", help="JSON token-budget policy (answer_tokens per type, suite_answer_tokens, "
-                                            "think_budget); default: BUDGET_POLICY in run.py")
+                                            "think_budget, forced_reasoning); default: BUDGET_POLICY in run.py")
     ap.add_argument("--think-budget", type=int, default=None,
                     help=f"extra max_tokens when thinking is on or default (default: the policy's, "
                          f"{DEFAULT_THINK_BUDGET})")
