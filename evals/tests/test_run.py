@@ -319,9 +319,14 @@ def llama_swap_template() -> Path:
 def test_llama_swap_entry_from_template():
     path = llama_swap_template()
     assert path.is_file(), f"SPARK_LLAMA_SWAP_TEMPLATE={path} does not exist"
-    e = RUN.llama_swap_entry("coder", path)
-    assert e["model_id"] == "qwen3.8-27b" and "${image}" not in e["cmd"] and "llama.cpp:server-cuda@sha256" in e["cmd"]
-    assert e["server_flags"]["--temp"] == "0.6"
+    # what the coder entry must carry comes from the vendored C4 vectors (the deck's contract), not from constants
+    # here, so a model change behind the alias needs a contract refresh and no edit to this test
+    c = json.loads((LST.FIXTURE.parent / "contracts" / "serving-vectors.json").read_text())["coder"]
+    e = RUN.llama_swap_entry(c["alias"], path)
+    assert e["model_id"] == c["model_id"] and c["no_unexpanded"] not in e["cmd"] and c["image_pinned"] in e["cmd"]
+    assert "llama.cpp:server-cuda" in e["cmd"]
+    for flag, value in c["server_flags"].items():
+        assert e["server_flags"][flag] == value
     assert RUN.llama_swap_entry("no-such-alias", path) is None
 
 

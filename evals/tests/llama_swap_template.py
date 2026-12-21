@@ -26,7 +26,7 @@ def path() -> Path:
 
 
 # A model whose server cmd sets --presence-penalty 1.5 and serves from a .gguf with a parseable quant: coder-fast
-# in the deck's template, example-moe (alias "fast") in the C4 fixture. "coder" (qwen3.8-27b, UD-Q4_K_XL) is in both.
+# in the deck's template, example-moe (alias "fast") in the C4 fixture. "coder" (the model the C4 vectors name) is in both.
 MOE_ALIAS, MOE_ID = ("coder-fast", "qwen3.6-35b-a3b") if DECK_TEMPLATE else ("fast", "example-moe")
 # a grader alias that the config serves from a .gguf file
 GRADER_ALIAS = "big" if DECK_TEMPLATE else "fast"

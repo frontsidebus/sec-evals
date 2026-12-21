@@ -19,7 +19,7 @@ FIX = Path(__file__).resolve().parent / "fixtures"
 TEMPLATE = FIX / "llama-swap.contract.yaml"
 VECTORS = json.loads((FIX / "contracts" / "serving-vectors.json").read_text())
 SCHEMA = json.loads((FIX / "contracts" / "serving.schema.json").read_text())
-ACCEPTS = "1."          # the contract major version this consumer is written for
+ACCEPTS = "2."          # the contract major version this consumer is written for (2.0: the coder model changed)
 
 
 def test_contract_version_is_accepted():
