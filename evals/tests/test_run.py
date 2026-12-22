@@ -1211,7 +1211,8 @@ def test_llm_judge_items_need_an_explicit_grader(gw, env, capsys):
 
 
 def test_grader_cache_key_includes_the_served_identity(tmp_path):
-    big = LST.GRADER_ALIAS       # "big" in the deck's template; an alias served from a .gguf in the C4 fixture
+    big = LST.grader_alias("coder")   # some other alias the config serves from a .gguf file (read from the config)
+    assert big != "coder"
     a = RUN.parse_args(["--suite", "x", "--model", "coder", "--grader-model", big])
     ident = RUN.grader_identity(big, a)
     assert ident["model_file"].endswith(".gguf") and ident["quant"]
@@ -1515,10 +1516,73 @@ def test_R3_pinned_interventions(gw, env, tmp_path, monkeypatch):
                               "--intervention", "no-such")) == 2
 
 
+D8_NAMES = ("D8-tuned-flash", "D8-untuned-flash")
+RETIRED_SERVING = EVALS / "plans" / "retired-serving.json"
+
+
+def _d8():
+    return {n: json.loads(RUN.INTERVENTIONS.read_text())["interventions"][n] for n in D8_NAMES}
+
+
+def _d8_entry(config):
+    """The llama-swap entry the D8 pins are checked against (their llama_swap_alias), or None: not served."""
+    (alias,) = {iv["llama_swap_alias"] for iv in _d8().values()}
+    return RUN.llama_swap_entry(alias, Path(config))
+
+
+def _assert_d8_is_a_recorded_retirement(config):
+    """No entry for the D8 alias is acceptable only as the retirement plans/retired-serving.json records: the
+    alias and the model id of the pinned cmd are both listed there, and the config serves neither."""
+    retired = json.loads(RETIRED_SERVING.read_text())
+    for iv in _d8().values():
+        model_id = re.search(r"-m\s+/models/gguf/([^/\s]+)/", iv["cmd"]).group(1)
+        assert {"alias": iv["llama_swap_alias"], "model_id": model_id} in retired["retired"]
+        assert RUN.llama_swap_entry(model_id, Path(config)) is None
+    assert set(D8_NAMES) <= set(retired["c1"]["interventions_unservable"])
+
+
+def _assert_d8_fails_closed(gw, env, tmp_path, monkeypatch, capsys, config):
+    """A config without the pinned entry: every D8 intervention is refused before any model call, in an
+    exploratory run and in a confirmatory one (check id "intervention", which no --deviation accepts)."""
+    cfg = ("--llama-swap-config", str(config))
+    for i, name in enumerate(D8_NAMES):
+        assert RUN.main(base_args(env, gw, "--suite", str(MCQ), "--model", "coder", "--limit", "1", *cfg,
+                                  "--run-name", f"x{i}", "--intervention", name)) == 2
+        err = capsys.readouterr().err
+        assert "intervention check failed" in err and f"{name}: the llama-swap cmd for flash" in err
+    _clean_git(monkeypatch)
+    for i, name in enumerate(D8_NAMES):
+        conf = tmp_path / f"conf{i}"
+        conf.mkdir()
+        args = base_args(env, gw, "--suite", str(MCQ), "--model", "coder", *_conf(conf), *cfg, "--run-name", f"c{i}",
+                         "--intervention", name)
+        assert RUN.main(args) == 2
+        assert "intervention" in _ids_failed(capsys)
+        assert RUN.main(args + ["--deviation", "intervention=the model was retired"]) == 2
+        assert "intervention is an integrity or estimand check" in capsys.readouterr().err
+    assert gw.requests == []
+    assert not any(Path(env["results"]).rglob("outputs.jsonl"))
+
+
+def test_D8_fails_closed_when_the_config_does_not_serve_the_pinned_model(gw, env, tmp_path, monkeypatch, capsys):
+    """Runs everywhere (the vendored C4 fixture has no flash entry): a D8 pin can never pass against a config that
+    does not serve its alias. A right-looking live /props answer does not rescue it either."""
+    assert _d8_entry(LST.FIXTURE) is None
+    want = Path(re.search(r"-m\s+(\S+)", _d8()["D8-tuned-flash"]["cmd"]).group(1)).name
+    gw.get_routes = {"/upstream/flash/props": {"model_path": "/x/" + want}}
+    _assert_d8_fails_closed(gw, env, tmp_path, monkeypatch, capsys, LST.FIXTURE)
+
+
 @LST.needs_deck_template
-def test_R3_D8_pins_match_the_deck_template(gw, env):
+def test_R3_D8_pins_match_the_deck_template(gw, env, tmp_path, monkeypatch, capsys):
     """The D8 pins in plans/c1-interventions.json are the deck template's flash cmd: checked against the deck's
-    walter/llama-swap/config.yaml.tmpl ($SPARK_LLAMA_SWAP_TEMPLATE), so it runs in the deck's integration run."""
+    walter/llama-swap/config.yaml.tmpl ($SPARK_LLAMA_SWAP_TEMPLATE), so it runs in the deck's integration run.
+    A template that still has the entry must match the pin. One without it (flash was retired on 2026-12-21) must
+    be the retirement plans/retired-serving.json records, and both D8 interventions must then fail closed."""
+    if _d8_entry(LST.path()) is None:
+        _assert_d8_is_a_recorded_retirement(LST.path())
+        _assert_d8_fails_closed(gw, env, tmp_path, monkeypatch, capsys, LST.path())
+        return
     # D8: the repo template is the tuned flash; the untuned intervention needs the untuned live config
     assert RUN.main(base_args(env, gw, "--suite", str(MCQ), "--model", "coder", "--limit", "1", "--run-name", "t8",
                               "--intervention", "D8-tuned-flash")) == 0
@@ -1713,12 +1777,23 @@ def test_R4_B2_intervention_mismatch_cannot_be_waived(gw, env, tmp_path, monkeyp
 def test_R4_B3_live_props_model_file_is_checked_for_D8(gw, env, tmp_path, monkeypatch, capsys):
     _clean_git(monkeypatch)
     iv = json.loads(RUN.INTERVENTIONS.read_text())["interventions"]["D8-tuned-flash"]
+    want = re.search(r"-m\s+(\S+)", iv["cmd"]).group(1).rsplit("/", 1)[1]
+    if _d8_entry(LST.path()) is None:
+        # flash is retired (plans/retired-serving.json): the template no longer has the entry, so the cmd check
+        # refuses the run whatever /props says; the pinned model file from a live server does not make it pass
+        _assert_d8_is_a_recorded_retirement(LST.path())
+        for model_path in ("/x/" + want, "/m/Some-Other-Model-Q4_K_M.gguf"):
+            gw.get_routes = {"/upstream/flash/props": {"model_path": model_path}}
+            assert RUN.main(base_args(env, gw, "--suite", str(MCQ), "--model", "coder", *_conf(tmp_path),
+                                      "--intervention", "D8-tuned-flash")) == 2
+            assert "intervention" in _ids_failed(capsys)
+        assert gw.requests == [] and not any(Path(env["results"]).rglob("outputs.jsonl"))
+        return
     gw.get_routes = {"/upstream/flash/props": {"model_path": "/m/Some-Other-Model-Q4_K_M.gguf"}}
     assert RUN.main(base_args(env, gw, "--suite", str(MCQ), "--model", "coder", *_conf(tmp_path),
                               "--intervention", "D8-tuned-flash")) == 2
     err = capsys.readouterr().err
     assert "live server serves Some-Other-Model-Q4_K_M.gguf" in err
-    want = re.search(r"-m\s+(\S+)", iv["cmd"]).group(1).rsplit("/", 1)[1]
     gw.get_routes = {"/upstream/flash/props": {"model_path": "/x/" + want}}
     assert RUN.main(base_args(env, gw, "--suite", str(MCQ), "--model", "coder", *_conf(tmp_path),
                               "--intervention", "D8-tuned-flash", "--run-name", "t2")) == 0
