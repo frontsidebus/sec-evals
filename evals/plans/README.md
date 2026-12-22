@@ -5,7 +5,24 @@ A plan is a shell script that runs a fixed set of `evals/run.py` invocations in 
 - `gpu-guard.sh`: the GPU safety stop;
 - `stop.sh` and `status.sh`.
 
+## Retired serving (2026-12-21)
+
+[`retired-serving.json`](retired-serving.json) records the aliases and model ids local-inference-deck stopped serving on 2026-12-21: `big` (qwen3-coder-next), `flash` (qwen3.8-flash-next) and `hermes` (hermes-4.3-36b, the model; the Hermes agent is not affected). The gateway contract (C3) is 2.0 from that change, with the aliases `coder`, `coder-fast` and `vision`, none of which evicts the coding pair.
+
+What follows for the plans here:
+- **Protocol C1** (`comparisons-C1.json`, `c1-interventions.json`) is kept unchanged as the record. It cannot be run against live serving as it stands.
+  - A retired contestant is on one side of D3 (all ten comparisons), D4 (both), D8 (both) and the exploratory D1.big, D1.hermes and D1.flash.
+  - The rest (D2, D5, D6, and the exploratory D1.fast, D1.vision and D7) are blocked too: the plan requires `--intervention D8-tuned-flash` on every `c1` and `c1sys` run, and `run.py` checks it against the llama-swap entry for `flash`. Without that entry the check fails closed (`intervention`), and no `--deviation` accepts it.
+  - Running C1 again needs a dated owner amendment of the plan files (a harness change, so a new `harness.pin` and new gate baselines) or restored serving with the pinned D8 cmd.
+- **`run-b-day1.sh` and `run-b-day2.sh`** call `big` and `hermes`, so they no longer run. They stay as the record of eval run (b).
+- **`serving-C1.json`** is the serving record of 2026-10-30 and is not updated.
+- The gate manifests (`gate-v1-coder.json`, `gate-v1-coder-fast.json`) name current aliases and are not affected.
+
+`evals/tests/test_contract_aliases.py` checks the file against the vendored contract and derives the blocked comparisons from the plan files; `evals/tests/test_run.py` checks the fail-closed behaviour.
+
 ## run-b-day1.sh
+
+Not runnable since 2026-12-21: `big` is retired (see above). Kept as the record of eval run (b).
 
 It compares the coding pair and `big` on the security suites, with thinking on and off.
 - Run (a) used 50-item samples. That was too small to separate the models; gaps of 8–16 points came out at p = 0.08–0.34.
@@ -66,6 +83,8 @@ The times are estimates from run (a), ±30%. `big` evicts `coder` and `coder-fas
 GeForce cards don't report memory-junction or hotspot temperatures through `nvidia-smi`, so the guard can't watch them directly.
 
 ## run-b-day2.sh
+
+Not runnable since 2026-12-21: `hermes` and `big` are retired (see above).
 
 This runs hermes and vision on the same 100-item subsets `big` used on day 1, so all five models can be compared on shared items.
 - `big` then grades their `sevenllm-qa` answers.

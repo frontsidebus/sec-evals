@@ -1,6 +1,6 @@
 # Security eval harness
 
-A small, stdlib-only harness that scores the local models (`coder`, `coder-fast`, `big`, `vision`, `hermes`) on security tasks through the LiteLLM gateway. It can also score a frontier baseline through the `claude` CLI, which is off by default. Use it to compare models, thinking modes and future fine-tunes on the same items, with confidence intervals.
+A small, stdlib-only harness that scores the local models (`coder`, `coder-fast`, `vision`; `big`, `flash` and `hermes` were retired from serving on 2026-12-21, see [plans/retired-serving.json](plans/retired-serving.json)) on security tasks through the LiteLLM gateway. It can also score a frontier baseline through the `claude` CLI, which is off by default. Use it to compare models, thinking modes and future fine-tunes on the same items, with confidence intervals.
 
 Findings so far, options for further development and the roadmap: [docs/evals-roadmap.md](../docs/evals-roadmap.md).
 
@@ -134,7 +134,7 @@ Every run is either **exploratory** (`--protocol exploratory`, the default) or *
   - every confirmatory attempt is appended to `evals/plans/attempts-C1.jsonl` (start and end lines with the run id, results root, seed and output hashes); commit it after each invocation. The report uses the first complete attempt per run id;
   - `--rescore` always marks the run `rescored-exploratory` and keeps the confirmatory record under `protocol.original` and its scores in `scores.confirmatory.jsonl`; a confirmatory run whose harness or scorer changed needs `--rescore-exploratory`.
 - **Stopping rules:** a confirmatory run stops as invalid (`protocol.invalid`, exit code 4) when more than 5% of its items fail after their retries, or when the serving identity of the model or of the judge changes mid-run. The `/slots` sampler check runs after each seed's generation. Rerun an invalid attempt with the same run name under a new `--results` root; the ledger records both, and the report lists the rerun as a deviation.
-- **Interventions:** `--intervention NAME` applies a change pinned in `plans/c1-interventions.json`: `D6-defensive-system-prompt` (the system prompt for every item, pinned by sha256) or `D8-tuned-flash` / `D8-untuned-flash` (the flash llama-swap cmd that `--llama-swap-config` must hold; with `--probe-server` the live `/props` model file is checked too, the other flags are honour-system). The comparisons file declares the interventions of each run name (`run_interventions`).
+- **Interventions:** `--intervention NAME` applies a change pinned in `plans/c1-interventions.json`: `D6-defensive-system-prompt` (the system prompt for every item, pinned by sha256) or `D8-tuned-flash` / `D8-untuned-flash` (the flash llama-swap cmd that `--llama-swap-config` must hold; with `--probe-server` the live `/props` model file is checked too, the other flags are honour-system). The comparisons file declares the interventions of each run name (`run_interventions`). Since 2026-12-21 the deck serves no `flash` entry, so both D8 interventions fail closed against the live config, and with them every C1 run (the plan requires one of them on each run name): see [plans/retired-serving.json](plans/retired-serving.json).
 - **Recipe:** `evals/plans/make_c1.py` writes `freeze-C1.json` (`freeze`), the stage-2 manifests (`stage2`, `stage2-calibration`) and `run-c1.sh` (`runsh`); run `audit.py verify --complete --sealed-only` first. Keep the serving record at `evals/plans/serving-C1.json`. The report needs no `--items`: the gate re-hashes every data file it loads against the pins (`--data-root evals/data`).
 - **Sealed items in exploratory runs:** an exploratory run that selects sealed held-out items (by id, or by content key across suites) prints a loud warning and records `protocol.sealed_items_read`. Nothing stops it; the seal is honour-system, so check this field.
 
@@ -143,6 +143,7 @@ Every run is either **exploratory** (`--protocol exploratory`, the default) or *
 python3 evals/run.py --suite ctibench-mcq.sample50 --model coder --thinking off,on --limit 20
 
 # confirmatory (protocol C1): see evals/plans/make_c1.py for the full recipe (freeze, external timestamp, stage 2)
+# 2026-12-21: not runnable against live serving while flash is retired (evals/plans/retired-serving.json)
 python3 evals/plans/make_c1.py freeze --harness-sha "$(git rev-parse HEAD)" \
   --serving-config evals/plans/serving-C1.json --judge-alias "$C1_JUDGE" --judge-model-file "$C1_JUDGE_FILE"
 python3 evals/plans/make_c1.py runsh
@@ -324,7 +325,7 @@ For runs that take hours, use a plan script in [`plans/`](plans/README.md) inste
 ## Costs and disruption
 
 - **The coding pair:** `coder` (GPU0) and `coder-fast` (GPU1) are normally resident, so evals against them cause no swaps. They do share the GPUs with everyone else. Run at concurrency 1, and expect latency to rise while someone else is using the same model.
-- **The two-GPU models:** `big`, `hermes` and flash take both GPUs (`vision` is the same single-GPU model as `coder` since 2026-12). Evaluating them, or grading with `big`, **evicts `coder` and `coder-fast`** for the length of the run plus the model's TTL (30 min). Loading `big` takes about 7–20 s (more with a cold page cache). Anyone using Open WebUI, Hermes or a coding harness meanwhile waits for swaps. Schedule these runs when nobody is using the system. (A local judge is also a contestant or of a contestant's family, so for anything you will report, grade with an independent judge.) The runner prints a note when a run will evict the pair.
+- **The two-GPU models:** none is served since 2026-12-21. `big`, `hermes` and flash took both GPUs and evicted `coder` and `coder-fast` for the length of a run plus the model's TTL; they are retired ([plans/retired-serving.json](plans/retired-serving.json)), and `vision` is the same single-GPU model as `coder` since 2026-12, so no gateway alias evicts the pair now. The runner still prints its eviction note for the retired names. (A local judge is also a contestant or of a contestant's family, so for anything you will report, grade with an independent judge.)
 - **Frontier:** it costs real money; see the estimate printed before the run. It is never run unless `--yes-frontier` is given.
 
 ### Final-answer follow-up (mcq / classify, off by default)

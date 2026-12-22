@@ -1,0 +1,26 @@
+{
+ "schema": 1,
+ "about": "Aliases and model ids that local-inference-deck no longer serves, and what that means for the frozen C1 plan. Not a harness file and not a pre-registration: it records a fact about serving, it amends nothing. comparisons-C1.json and c1-interventions.json are kept unchanged as the record. evals/tests/test_contract_aliases.py checks this file against the vendored gateway contract and against both plan files.",
+ "retired_on": "2026-12-21",
+ "source": "local-inference-deck: gateway contract (C3, contracts/aliases.json) 2.0 and walter/llama-swap/config.yaml.tmpl without these entries",
+ "retired": [
+  {"alias": "big", "model_id": "qwen3-coder-next"},
+  {"alias": "flash", "model_id": "qwen3.8-flash-next"},
+  {"alias": "hermes", "model_id": "hermes-4.3-36b"}
+ ],
+ "c1": {
+  "plan": "evals/plans/comparisons-C1.json",
+  "interventions": "evals/plans/c1-interventions.json",
+  "status": "No C1 comparison can be run against live serving as the plan stands. The comparisons under comparisons_naming_retired have a side that is a retired contestant. Every other comparison is blocked as well: run_interventions in the plan requires --intervention D8-tuned-flash on every c1 and c1sys run (D8-untuned-flash on c1pre), and run.py checks that intervention against the llama-swap entry for flash, which no longer exists, so the check fails closed and no deviation waives it.",
+  "interventions_unservable": ["D8-tuned-flash", "D8-untuned-flash"],
+  "comparisons_naming_retired": {
+   "confirmatory": ["D3.vsp-coder", "D3.vsp-fast", "D3.vsp-big", "D3.vsp-hermes", "D3.vsp-vision", "D3.cvss-coder", "D3.cvss-fast", "D3.cvss-big", "D3.cvss-hermes", "D3.cvss-vision", "D4.sealed", "D4.prospective", "D8.mcq", "D8.cwe"],
+   "exploratory": ["D1.big", "D1.hermes", "D1.flash"]
+  },
+  "comparisons_blocked_by_run_interventions": {
+   "confirmatory": ["D2.sealed", "D2.prospective", "D5.ctibench-mcq", "D6.refuse", "D6.full"],
+   "exploratory": ["D1.fast", "D1.vision", "D7.fast-mcq", "D7.fast-cwe", "D7.coder-mcq"]
+  },
+  "to_run_again": "A dated owner amendment of the plan files (a harness change: new harness.pin, new gate baselines), or serving restored for the retired models with the pinned D8 cmd."
+ }
+}

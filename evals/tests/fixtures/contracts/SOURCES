@@ -1,4 +1,4 @@
 # evals/tests/fixtures/contracts/SOURCES: where scripts/vendor-contracts.sh copied the contracts from.
 # <owner> <tag|untagged> <commit>
-local-inference-deck untagged d5485380074f75ce6543f8c253d991c695d54133
+local-inference-deck untagged b706820ea16d8e3e5c157310608a5e4ea8fe227b
 agent-judge v1.0.1 1388ed8b183349bdee855fd4a120a9ec8a43dcbf

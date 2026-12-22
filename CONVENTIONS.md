@@ -62,3 +62,5 @@ Install the hook once per clone with `tools/deck-tools/deck-tools install-hooks`
 Offline and single-threaded: `OMP_NUM_THREADS=1 python3 -m pytest evals/tests evals/datasets/tests -q -p
 no:cacheprovider`. Tests that check the deck's real template (the C1 D8 flash pins) skip unless
 `SPARK_LLAMA_SWAP_TEMPLATE` names `<deck>/walter/llama-swap/config.yaml.tmpl`; the deck's integration run sets it.
+Against a template without the flash entry (retired 2026-12-21, `evals/plans/retired-serving.json`) they assert
+that the D8 interventions fail closed; `retired-serving.json` is not a harness file.

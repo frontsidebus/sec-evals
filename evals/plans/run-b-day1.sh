@@ -3,6 +3,7 @@
 # refuses unless --allow-self-grade is given (added below, so it reproduces the round-1 grading as it was). Its runs
 # predate the explicit sampling profiles: resuming one needs --legacy-sampling. Not a template for new runs: use the
 # protocol C1 plan (evals/PROTOCOL.md C1.14) with an independent judge.
+# 2026-12-21: `big` is retired from serving (evals/plans/retired-serving.json); this script no longer runs.
 # Eval run (b), day 1: the coding pair on 200-item samples, big on 100-item subsets of the same items, thinking
 # on/off, and big grading the free-text answers. About 10 h on two RTX 3090s; see evals/plans/README.md.
 #
